@@ -13,7 +13,6 @@ Hệ thống quản lý chấm công tập trung trên mạng LAN theo kiến tr
 6. [Cấu hình Biến môi trường (.env)](#-cấu-hình-biến-môi-trường-env)
 7. [Kiểm thử (Tests)](#-kiểm-thử-tests)
 8. [Build Release & Đóng gói Portable (Windows)](#-build-release--đóng-gói-portable-windows)
-9. [Tài liệu Kỹ thuật](#-tài-liệu-kỹ-thuật)
 
 ---
 
@@ -105,7 +104,6 @@ Hệ thống quản lý chấm công tập trung trên mạng LAN theo kiến tr
 │   ├── attendance-engine/   # Tính công ngày, đi muộn/về sớm, chính sách Tăng ca (OT)
 │   ├── report-generator/    # Xuất Excel (.xlsx 4 sheet chuẩn báo cáo) & CSV (UTF-8 BOM)
 │   └── server-core/         # Axum REST API, SSE, Scheduler, JWT/RBAC, Rate Limiter, rust-embed
-├── docs/                    # Bộ tài liệu kỹ thuật đặc tả (01..10)
 ├── migrations/
 │   ├── sqlite/              # 0001_init .. 0004_shift_schedules
 │   └── postgres/            # 0001_init .. 0004_shift_schedules
@@ -192,9 +190,3 @@ cargo test -p server-core --lib
   ```powershell
   powershell -ExecutionPolicy Bypass -File scripts\build-portable.ps1
   ```
-
----
-
-## 9. Tài liệu Kỹ thuật
-
-Xem mục lục đầy đủ tại [docs/README.md](./docs/README.md) (gồm 10 tài liệu đặc tả từ Tổng quan, Nghiệp vụ, Kiến trúc, Thiết kế CSDL, API, UI/UX đến Kế hoạch phát triển & Kiểm thử).
