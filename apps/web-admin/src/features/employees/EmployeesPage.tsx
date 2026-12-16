@@ -153,6 +153,15 @@ export const EmployeesPage: React.FC<{ user: UserProfile }> = ({ user }) => {
   const [bulkStatus, setBulkStatus] = useState('active');
   const [bulkDeviceId, setBulkDeviceId] = useState('');
 
+  // Modal Phân ca nâng cao cho các nhân viên đang chọn
+  const [advShiftOpen, setAdvShiftOpen] = useState(false);
+  const [advShiftId, setAdvShiftId] = useState('');
+  const [advType, setAdvType] = useState<'weekday' | 'date_range'>('weekday');
+  const [advWeekdays, setAdvWeekdays] = useState<number[]>([1, 2, 3, 4, 5]);
+  const [advDateFrom, setAdvDateFrom] = useState('');
+  const [advDateTo, setAdvDateTo] = useState('');
+  const [advSaving, setAdvSaving] = useState(false);
+
   // Modal Gán ca nhanh hàng loạt
   const [quickShiftOpen, setQuickShiftOpen] = useState(false);
   const [quickShiftScope, setQuickShiftScope] = useState<'selected' | 'unassigned' | 'department' | 'all'>('unassigned');
@@ -783,6 +792,15 @@ export const EmployeesPage: React.FC<{ user: UserProfile }> = ({ user }) => {
               >
                 Áp dụng Ca
               </button>
+              <button
+                onClick={() => {
+                  if (!advShiftId && shifts.length > 0) setAdvShiftId(shifts[0].id);
+                  setAdvShiftOpen(true);
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-indigo-500 text-indigo-600 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 font-medium"
+              >
+                <Clock className="h-3 w-3" /> Phân ca nâng cao
+              </button>
               <select
                 value={bulkStatus}
                 onChange={(e) => setBulkStatus(e.target.value)}
@@ -1154,21 +1172,30 @@ export const EmployeesPage: React.FC<{ user: UserProfile }> = ({ user }) => {
         </div>
       )}
 
-      {/* Drawer Chi tiết Nhân viên 4 Tab */}
+      {/* Modal Chi tiết & Sửa Nhân viên 4 Tab */}
       {detail && (
-        <div className="fixed inset-0 z-50 flex justify-end bg-black/40">
-          <div className="w-full max-w-md bg-white dark:bg-slate-900 h-full border-l border-slate-200 dark:border-slate-800 p-5 flex flex-col text-xs shadow-2xl">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          onClick={() => setDetail(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-2xl max-h-[90vh] bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-5 flex flex-col text-xs shadow-2xl"
+          >
             <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-800">
               <div className="flex items-center gap-2 font-bold text-base">
                 <UserCheck className="h-4 w-4 text-accent" />
                 <span>{detail.employee.full_name}</span>
+                <span className="text-xs font-mono text-slate-400">
+                  ({detail.employee.employee_code} · #{detail.employee.enroll_id})
+                </span>
               </div>
               <button onClick={() => setDetail(null)} className="p-1 text-slate-400 hover:text-slate-600">
                 <X className="h-4 w-4" />
               </button>
             </div>
 
-            <div className="grid grid-cols-4 border-b border-slate-200 dark:border-slate-800 font-semibold text-[11px] mt-2">
+            <div className="grid grid-cols-4 border-b border-slate-200 dark:border-slate-800 font-semibold text-[11px] mt-2 shrink-0">
               {[
                 { k: 'basic', l: 'Cơ bản' },
                 { k: 'attendance', l: 'Chấm công' },
@@ -1177,6 +1204,7 @@ export const EmployeesPage: React.FC<{ user: UserProfile }> = ({ user }) => {
               ].map((t) => (
                 <button
                   key={t.k}
+                  type="button"
                   onClick={() => setDrawerTab(t.k as any)}
                   className={`py-2 border-b-2 ${
                     drawerTab === t.k ? 'border-accent text-accent' : 'border-transparent text-slate-500'
@@ -1187,10 +1215,11 @@ export const EmployeesPage: React.FC<{ user: UserProfile }> = ({ user }) => {
               ))}
             </div>
 
-            <form onSubmit={handleUpdateDrawer} className="flex-1 overflow-y-auto thin-scroll py-4 space-y-3">
+            <form onSubmit={handleUpdateDrawer} className="flex-1 flex flex-col min-h-0">
+              <div className="flex-1 overflow-y-auto thin-scroll py-4 space-y-3 pr-1">
               {drawerTab === 'basic' && (
                 <>
-                  <div className="grid grid-cols-2 gap-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <div>
                       <label className="block font-medium mb-1">Mã nhân viên *</label>
                       <input
@@ -1209,40 +1238,42 @@ export const EmployeesPage: React.FC<{ user: UserProfile }> = ({ user }) => {
                         className="w-full px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-transparent font-mono"
                       />
                     </div>
-                  </div>
-                  <div>
-                    <label className="block font-medium mb-1">Họ và tên (Hồ sơ nhân sự) *</label>
-                    <input
-                      value={editName}
-                      onChange={(e) => setEditName(e.target.value)}
-                      className="w-full px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-transparent"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-medium mb-1">Tên hiển thị trên MCC</label>
-                    <input
-                      value={editMccName}
-                      onChange={(e) => setEditMccName(e.target.value)}
-                      placeholder="VD: NGUYEN VAN A (để trống nếu dùng theo Họ tên)"
-                      className="w-full px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-transparent"
-                    />
-                    <p className="text-[11px] text-slate-400 mt-1">
-                      Khi đồng bộ xuống máy chấm công, hệ thống chỉ gửi tên này lên MCC.
-                    </p>
-                  </div>
-                  {canManageMccPassword && (
                     <div>
-                      <label className="block font-medium mb-1">Mật khẩu trên MCC (tối đa 8 ký tự)</label>
+                      <label className="block font-medium mb-1">Họ và tên *</label>
                       <input
-                        value={editMccPassword}
-                        onChange={(e) => setEditMccPassword(e.target.value)}
-                        maxLength={8}
-                        placeholder="Chưa có mật khẩu trên MCC"
-                        className="w-full px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-transparent font-mono"
+                        value={editName}
+                        onChange={(e) => setEditName(e.target.value)}
+                        className="w-full px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-transparent"
                       />
                     </div>
-                  )}
-                  <div className="grid grid-cols-2 gap-3">
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block font-medium mb-1">Tên hiển thị trên MCC</label>
+                      <input
+                        value={editMccName}
+                        onChange={(e) => setEditMccName(e.target.value)}
+                        placeholder="VD: NGUYEN VAN A (để trống nếu dùng theo Họ tên)"
+                        className="w-full px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-transparent"
+                      />
+                      <p className="text-[11px] text-slate-400 mt-1">
+                        Khi đồng bộ xuống máy chấm công, hệ thống chỉ gửi tên này lên MCC.
+                      </p>
+                    </div>
+                    {canManageMccPassword && (
+                      <div>
+                        <label className="block font-medium mb-1">Mật khẩu trên MCC (tối đa 8 ký tự)</label>
+                        <input
+                          value={editMccPassword}
+                          onChange={(e) => setEditMccPassword(e.target.value)}
+                          maxLength={8}
+                          placeholder="Chưa có mật khẩu trên MCC"
+                          className="w-full px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-transparent font-mono"
+                        />
+                      </div>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                       <label className="block font-medium mb-1">Phòng ban</label>
                       <select
@@ -1265,7 +1296,7 @@ export const EmployeesPage: React.FC<{ user: UserProfile }> = ({ user }) => {
                       />
                     </div>
                   </div>
-                  <div className="grid grid-cols-2 gap-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                     <div>
                       <label className="block font-medium mb-1">Trạng thái làm việc</label>
                       <select
@@ -1288,8 +1319,6 @@ export const EmployeesPage: React.FC<{ user: UserProfile }> = ({ user }) => {
                         className="w-full px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-transparent"
                       />
                     </div>
-                  </div>
-                  <div className="grid grid-cols-2 gap-3">
                     <div>
                       <label className="block font-medium mb-1">SĐT</label>
                       <input
@@ -1410,7 +1439,9 @@ export const EmployeesPage: React.FC<{ user: UserProfile }> = ({ user }) => {
                 </div>
               )}
 
-              <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
+              </div>
+
+              <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2 shrink-0">
                 {devices.length > 0 && (
                   <div className="flex items-center gap-2">
                     <select
@@ -1539,6 +1570,126 @@ export const EmployeesPage: React.FC<{ user: UserProfile }> = ({ user }) => {
               </button>
               <button onClick={handlePurgeMcc} className="px-4 py-1.5 rounded-lg bg-rose-600 text-white font-semibold">
                 Xác nhận xóa trên MCC
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Phân ca nâng cao cho nhân viên đang chọn */}
+      {advShiftOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-lg bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-5 space-y-3 shadow-xl text-xs">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold flex items-center gap-2">
+                <Clock className="h-4 w-4 text-accent" /> Phân ca nâng cao ({selectedIds.length} NV đã chọn)
+              </h3>
+              <button onClick={() => setAdvShiftOpen(false)} className="text-slate-400 hover:text-slate-600">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block font-medium mb-1">Ca làm việc *</label>
+                <select
+                  value={advShiftId}
+                  onChange={(e) => setAdvShiftId(e.target.value)}
+                  className="w-full px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                >
+                  {shifts.map((s) => (
+                    <option key={s.id} value={s.id}>{s.name} ({s.start_time}–{s.end_time})</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-medium mb-1">Kiểu phân ca</label>
+                <select
+                  value={advType}
+                  onChange={(e) => setAdvType(e.target.value as 'weekday' | 'date_range')}
+                  className="w-full px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                >
+                  <option value="weekday">Theo Thứ trong tuần (T2–CN)</option>
+                  <option value="date_range">Theo Khoảng ngày</option>
+                </select>
+              </div>
+            </div>
+            {advType === 'weekday' && (
+              <div className="space-y-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {[
+                    { num: 1, label: 'T2' },
+                    { num: 2, label: 'T3' },
+                    { num: 3, label: 'T4' },
+                    { num: 4, label: 'T5' },
+                    { num: 5, label: 'T6' },
+                    { num: 6, label: 'T7' },
+                    { num: 7, label: 'CN' },
+                  ].map((w) => (
+                    <button
+                      key={w.num}
+                      type="button"
+                      onClick={() =>
+                        setAdvWeekdays((prev) =>
+                          prev.includes(w.num) ? prev.filter((x) => x !== w.num) : [...prev, w.num].sort()
+                        )
+                      }
+                      className={`px-2.5 py-1 rounded border font-semibold ${
+                        advWeekdays.includes(w.num)
+                          ? 'bg-accent text-white border-accent'
+                          : 'border-slate-300 dark:border-slate-700'
+                      }`}
+                    >
+                      {w.label}
+                    </button>
+                  ))}
+                  <button type="button" onClick={() => setAdvWeekdays([1, 2, 3, 4, 5])} className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 text-[11px]">T2–T6</button>
+                  <button type="button" onClick={() => setAdvWeekdays([6, 7])} className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 text-[11px]">T7+CN</button>
+                </div>
+              </div>
+            )}
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block font-medium mb-1">
+                  {advType === 'date_range' ? 'Từ ngày *' : 'Hiệu lực từ ngày (tùy chọn)'}
+                </label>
+                <input type="date" value={advDateFrom} onChange={(e) => setAdvDateFrom(e.target.value)} className="w-full px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-transparent font-mono" />
+              </div>
+              <div>
+                <label className="block font-medium mb-1">
+                  {advType === 'date_range' ? 'Đến ngày *' : 'Hiệu lực đến ngày (tùy chọn)'}
+                </label>
+                <input type="date" value={advDateTo} onChange={(e) => setAdvDateTo(e.target.value)} className="w-full px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-transparent font-mono" />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button onClick={() => setAdvShiftOpen(false)} className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700">Hủy</button>
+              <button
+                disabled={advSaving}
+                onClick={async () => {
+                  setAdvSaving(true);
+                  try {
+                    const res = await apiFetch<{ created: number }>('/shift-schedules/bulk', {
+                      method: 'POST',
+                      body: JSON.stringify({
+                        employee_ids: selectedIds,
+                        shift_id: advShiftId,
+                        schedule_type: advType,
+                        date_from: advDateFrom || null,
+                        date_to: advDateTo || null,
+                        weekdays: advType === 'weekday' ? advWeekdays : null,
+                      }),
+                    });
+                    pushToast(`Đã phân ca nâng cao cho ${res.created} nhân viên`, 'success');
+                    setAdvShiftOpen(false);
+                  } catch (err) {
+                    pushToast('Phân ca nâng cao thất bại', 'error', err instanceof Error ? err.message : String(err));
+                  } finally {
+                    setAdvSaving(false);
+                  }
+                }}
+                className="px-4 py-1.5 rounded-lg bg-accent text-white font-semibold disabled:opacity-50"
+              >
+                {advSaving ? 'Đang lưu...' : 'Áp dụng lịch ca'}
               </button>
             </div>
           </div>

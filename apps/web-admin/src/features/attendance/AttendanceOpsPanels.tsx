@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Calculator, CalendarCheck, Check, Clock, Lock, Plus, Trash2, Unlock, X } from 'lucide-react';
+import { Calculator, CalendarCheck, CalendarClock, Check, Clock, Lock, Plus, Trash2, Unlock, X } from 'lucide-react';
 import { apiFetch, apiFetchPaginated } from '../../lib/api';
 import { formatDateTimeVN } from '../../lib/dateTime';
 import { useToast } from '../../app/ToastProvider';
@@ -7,6 +7,42 @@ import { DepartmentItem } from '../departments/DepartmentsPage';
 import { useTableSort } from '../../lib/useTableSort';
 import { SortableTh } from '../../components/SortableTh';
 import { getAttendanceSymbolBadgeClass } from '../../lib/attendanceSymbols';
+
+interface ShiftScheduleItem {
+  id: string;
+  employee_id: string;
+  employee_code: string;
+  full_name: string;
+  department_name?: string | null;
+  shift_id: string;
+  shift_code: string;
+  shift_name: string;
+  schedule_type: 'date_range' | 'weekday' | string;
+  date_from?: string | null;
+  date_to?: string | null;
+  weekdays?: string | null;
+  note?: string | null;
+  created_at: string;
+}
+
+const WEEKDAY_LABELS: { num: number; label: string }[] = [
+  { num: 1, label: 'T2' },
+  { num: 2, label: 'T3' },
+  { num: 3, label: 'T4' },
+  { num: 4, label: 'T5' },
+  { num: 5, label: 'T6' },
+  { num: 6, label: 'T7' },
+  { num: 7, label: 'CN' },
+];
+
+function formatWeekdaysVi(raw?: string | null): string {
+  if (!raw) return '—';
+  const map = new Map(WEEKDAY_LABELS.map((w) => [String(w.num), w.label]));
+  return raw
+    .split(',')
+    .map((s) => map.get(s.trim()) || s.trim())
+    .join(', ');
+}
 
 export interface ShiftItem {
   id: string;
@@ -317,6 +353,7 @@ export const ShiftsHolidaysPanel: React.FC = () => {
   const [shifts, setShifts] = useState<ShiftItem[]>([]);
   const [holidays, setHolidays] = useState<HolidayItem[]>([]);
 
+  const [editingShiftId, setEditingShiftId] = useState<string | null>(null);
   const [sCode, setSCode] = useState('');
   const [sName, setSName] = useState('');
   const [sType, setSType] = useState('fixed');
@@ -334,41 +371,86 @@ export const ShiftsHolidaysPanel: React.FC = () => {
   const [hDate, setHDate] = useState('');
   const [hName, setHName] = useState('');
 
+  // Phân ca nâng cao
+  const [schedules, setSchedules] = useState<ShiftScheduleItem[]>([]);
+  const [emps, setEmps] = useState<{ id: string; employee_code: string; full_name: string }[]>([]);
+  const [depts, setDepts] = useState<DepartmentItem[]>([]);
+  const [advTargetMode, setAdvTargetMode] = useState<'employee' | 'department'>('employee');
+  const [advEmpId, setAdvEmpId] = useState('');
+  const [advDeptId, setAdvDeptId] = useState('');
+  const [advShiftId, setAdvShiftId] = useState('');
+  const [advType, setAdvType] = useState<'weekday' | 'date_range'>('weekday');
+  const [advWeekdays, setAdvWeekdays] = useState<number[]>([1, 2, 3, 4, 5]);
+  const [advDateFrom, setAdvDateFrom] = useState('');
+  const [advDateTo, setAdvDateTo] = useState('');
+  const [advNote, setAdvNote] = useState('');
+  const [advSaving, setAdvSaving] = useState(false);
+
+  const scheduleSort = useTableSort(schedules, {
+    full_name: (r) => r.full_name,
+    department: (r) => r.department_name || '',
+    shift_name: (r) => r.shift_name,
+    schedule_type: (r) => r.schedule_type,
+    rule: (r) => (r.schedule_type === 'date_range' ? `${r.date_from || ''}` : r.weekdays || ''),
+  });
+
   const load = useCallback(async () => {
     try {
-      const [sList, hList] = await Promise.all([apiFetch<ShiftItem[]>('/shifts'), apiFetch<HolidayItem[]>('/holidays')]);
+      const [sList, hList, scList, empRes, dList] = await Promise.all([
+        apiFetch<ShiftItem[]>('/shifts'),
+        apiFetch<HolidayItem[]>('/holidays'),
+        apiFetch<ShiftScheduleItem[]>('/shift-schedules').catch(() => []),
+        apiFetchPaginated<{ id: string; employee_code: string; full_name: string }[]>('/employees?limit=500').catch(() => ({ data: [], meta: { page: 1, limit: 500, total: 0 } })),
+        apiFetch<DepartmentItem[]>('/departments').catch(() => []),
+      ]);
       setShifts(sList);
       setHolidays(hList);
+      setSchedules(scList);
+      setEmps(empRes.data);
+      setDepts(dList);
+      if (sList.length > 0 && !advShiftId) setAdvShiftId(sList[0].id);
+      if (empRes.data.length > 0 && !advEmpId) setAdvEmpId(empRes.data[0].id);
     } catch (err) {
       pushToast('Không tải được Ca & Ngày lễ', 'error', err instanceof Error ? err.message : String(err));
     }
-  }, [pushToast]);
+  }, [advShiftId, advEmpId, pushToast]);
 
   useEffect(() => { load(); }, [load]);
 
   const handleAddShift = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      await apiFetch('/shifts', {
-        method: 'POST',
-        body: JSON.stringify({
-          code: sCode,
-          name: sName,
-          shift_type: sType,
-          start_time: sStart,
-          end_time: sEnd,
-          break_start: sBreakStart || null,
-          break_end: sBreakEnd || null,
-          required_hours: Number(sReqHours) || 8,
-          grace_late_minutes: Number(sGraceLate) || 0,
-          grace_early_minutes: Number(sGraceEarly) || 0,
-          round_minutes: Number(sRoundMin) || 0,
-          ot_min_minutes: Number(sOtMin) || 30,
-          is_overnight: sOvernight,
-        }),
-      });
-      pushToast('Đã lưu Ca làm việc', 'success');
-      setSCode(''); setSName('');
+      const payload = {
+        code: sCode,
+        name: sName,
+        shift_type: sType,
+        start_time: sStart,
+        end_time: sEnd,
+        break_start: sBreakStart || null,
+        break_end: sBreakEnd || null,
+        required_hours: Number(sReqHours) || 8,
+        grace_late_minutes: Number(sGraceLate) || 0,
+        grace_early_minutes: Number(sGraceEarly) || 0,
+        round_minutes: Number(sRoundMin) || 0,
+        ot_min_minutes: Number(sOtMin) || 30,
+        is_overnight: sOvernight,
+      };
+      if (editingShiftId) {
+        await apiFetch(`/shifts/${editingShiftId}`, {
+          method: 'PUT',
+          body: JSON.stringify(payload),
+        });
+        pushToast('Đã cập nhật Ca làm việc', 'success');
+      } else {
+        await apiFetch('/shifts', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+        pushToast('Đã thêm Ca làm việc', 'success');
+      }
+      setEditingShiftId(null);
+      setSCode('');
+      setSName('');
       await load();
     } catch (err) { pushToast('Lưu ca thất bại', 'error', err instanceof Error ? err.message : String(err)); }
   };
@@ -381,6 +463,41 @@ export const ShiftsHolidaysPanel: React.FC = () => {
       setHDate(''); setHName('');
       await load();
     } catch (err) { pushToast('Thêm ngày lễ thất bại', 'error', err instanceof Error ? err.message : String(err)); }
+  };
+
+  const toggleAdvWeekday = (day: number) => {
+    setAdvWeekdays((prev) => (prev.includes(day) ? prev.filter((d) => d !== day) : [...prev, day].sort()));
+  };
+
+  const handleSaveAdvSchedule = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!advShiftId) {
+      pushToast('Vui lòng chọn ca làm việc', 'warning');
+      return;
+    }
+    setAdvSaving(true);
+    try {
+      const res = await apiFetch<{ created: number }>('/shift-schedules/bulk', {
+        method: 'POST',
+        body: JSON.stringify({
+          employee_ids: advTargetMode === 'employee' && advEmpId ? [advEmpId] : null,
+          department_id: advTargetMode === 'department' && advDeptId ? advDeptId : null,
+          shift_id: advShiftId,
+          schedule_type: advType,
+          date_from: advDateFrom || null,
+          date_to: advDateTo || null,
+          weekdays: advType === 'weekday' ? advWeekdays : null,
+          note: advNote || null,
+        }),
+      });
+      pushToast(`Đã lưu lịch phân ca nâng cao (${res.created} quy tắc)`, 'success');
+      setAdvNote('');
+      await load();
+    } catch (err) {
+      pushToast('Lưu phân ca nâng cao thất bại', 'error', err instanceof Error ? err.message : String(err));
+    } finally {
+      setAdvSaving(false);
+    }
   };
 
   return (
@@ -435,44 +552,87 @@ export const ShiftsHolidaysPanel: React.FC = () => {
             <input type="checkbox" checked={sOvernight} onChange={(e) => setSOvernight(e.target.checked)} />
             <span>Qua đêm</span>
           </label>
-          <button type="submit" className="sm:col-span-2 mt-3 inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded bg-accent text-white font-semibold"><Plus className="h-3.5 w-3.5" /> Thêm / Lưu Ca</button>
+          <div className="sm:col-span-2 mt-3 flex items-center gap-1.5">
+            <button type="submit" className="flex-1 inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded bg-accent text-white font-semibold">
+              <Plus className="h-3.5 w-3.5" /> {editingShiftId ? 'Cập nhật Ca' : 'Thêm Ca'}
+            </button>
+            {editingShiftId && (
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingShiftId(null);
+                  setSCode('');
+                  setSName('');
+                }}
+                className="px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                Hủy
+              </button>
+            )}
+          </div>
         </form>
         <div className="space-y-1.5">
-          {shifts.map((s) => (
-            <div key={s.id} className="flex items-center justify-between p-2 rounded border border-slate-200 dark:border-slate-800">
-              <div>
-                <div><strong className="font-mono">{s.code}</strong> · {s.name} <span className="text-slate-400">({s.start_time}–{s.end_time}, {s.required_hours}h)</span></div>
-                <div className="text-[10px] text-slate-400">
-                  Trễ {s.grace_late_minutes}p · Sớm {s.grace_early_minutes}p · OT ≥ {s.ot_min_minutes}p · Làm tròn {s.round_minutes}p
-                  {s.break_start && s.break_end ? ` · Nghỉ ${s.break_start}-${s.break_end}` : ''}
+          {shifts.map((s) => {
+            const isDefault = s.id === 'default-shift';
+            return (
+              <div key={s.id} className="flex items-center justify-between p-2 rounded border border-slate-200 dark:border-slate-800">
+                <div>
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <strong className="font-mono">{s.code}</strong> · {s.name}
+                    {isDefault && (
+                      <span className="px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 text-[10px] font-semibold">
+                        Mặc định
+                      </span>
+                    )}
+                    <span className="text-slate-400">({s.start_time}–{s.end_time}, {s.required_hours}h)</span>
+                  </div>
+                  <div className="text-[10px] text-slate-400">
+                    Trễ {s.grace_late_minutes}p · Sớm {s.grace_early_minutes}p · OT ≥ {s.ot_min_minutes}p · Làm tròn {s.round_minutes}p
+                    {s.break_start && s.break_end ? ` · Nghỉ ${s.break_start}-${s.break_end}` : ''}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingShiftId(s.id);
+                      setSCode(s.code);
+                      setSName(s.name);
+                      setSType(s.shift_type);
+                      setSStart(s.start_time);
+                      setSEnd(s.end_time);
+                      setSBreakStart(s.break_start || '');
+                      setSBreakEnd(s.break_end || '');
+                      setSReqHours(String(s.required_hours));
+                      setSGraceLate(String(s.grace_late_minutes));
+                      setSGraceEarly(String(s.grace_early_minutes));
+                      setSRoundMin(String(s.round_minutes));
+                      setSOtMin(String(s.ot_min_minutes));
+                      setSOvernight(s.is_overnight);
+                    }}
+                    className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 text-[11px] hover:bg-slate-100 dark:hover:bg-slate-800"
+                  >
+                    Sửa / Đổi tên
+                  </button>
+                  {!isDefault && (
+                    <button
+                      onClick={async () => {
+                        try {
+                          await apiFetch(`/shifts/${s.id}`, { method: 'DELETE' });
+                          await load();
+                        } catch (err) {
+                          pushToast('Không thể xóa ca', 'error', err instanceof Error ? err.message : String(err));
+                        }
+                      }}
+                      className="text-rose-500 p-1"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  )}
                 </div>
               </div>
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSCode(s.code);
-                    setSName(s.name);
-                    setSType(s.shift_type);
-                    setSStart(s.start_time);
-                    setSEnd(s.end_time);
-                    setSBreakStart(s.break_start || '');
-                    setSBreakEnd(s.break_end || '');
-                    setSReqHours(String(s.required_hours));
-                    setSGraceLate(String(s.grace_late_minutes));
-                    setSGraceEarly(String(s.grace_early_minutes));
-                    setSRoundMin(String(s.round_minutes));
-                    setSOtMin(String(s.ot_min_minutes));
-                    setSOvernight(s.is_overnight);
-                  }}
-                  className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 text-[11px] hover:bg-slate-100 dark:hover:bg-slate-800"
-                >
-                  Nạp
-                </button>
-                <button onClick={async () => { await apiFetch(`/shifts/${s.id}`, { method: 'DELETE' }); load(); }} className="text-rose-500 p-1"><Trash2 className="h-3.5 w-3.5" /></button>
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       </div>
 
@@ -490,6 +650,233 @@ export const ShiftsHolidaysPanel: React.FC = () => {
               <button onClick={async () => { await apiFetch(`/holidays/${h.id}`, { method: 'DELETE' }); load(); }} className="text-rose-500 p-1"><Trash2 className="h-3.5 w-3.5" /></button>
             </div>
           ))}
+        </div>
+      </div>
+
+      {/* Phân ca nâng cao theo Thứ trong tuần & Khoảng ngày */}
+      <div className="lg:col-span-2 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="font-bold text-sm flex items-center gap-1.5">
+              <CalendarClock className="h-4 w-4 text-accent" /> Phân ca nâng cao (Theo Thứ trong tuần &amp; Khoảng ngày)
+            </h3>
+            <p className="text-[11px] text-slate-500">
+              Ưu tiên áp dụng: Khoảng ngày → Thứ trong tuần → Ca mặc định của nhân viên.
+            </p>
+          </div>
+        </div>
+
+        <form onSubmit={handleSaveAdvSchedule} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 p-3 rounded-lg bg-slate-50/70 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800">
+          <div>
+            <label className="block text-[10px] text-slate-500 mb-1">Đối tượng áp dụng</label>
+            <select
+              value={advTargetMode}
+              onChange={(e) => setAdvTargetMode(e.target.value as 'employee' | 'department')}
+              className="w-full px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+            >
+              <option value="employee">Theo Nhân viên</option>
+              <option value="department">Theo Phòng ban / Tất cả</option>
+            </select>
+          </div>
+          <div>
+            <label className="block text-[10px] text-slate-500 mb-1">
+              {advTargetMode === 'employee' ? 'Chọn nhân viên' : 'Chọn phòng ban'}
+            </label>
+            {advTargetMode === 'employee' ? (
+              <select
+                value={advEmpId}
+                onChange={(e) => setAdvEmpId(e.target.value)}
+                className="w-full px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+              >
+                {emps.map((emp) => (
+                  <option key={emp.id} value={emp.id}>{emp.employee_code} - {emp.full_name}</option>
+                ))}
+              </select>
+            ) : (
+              <select
+                value={advDeptId}
+                onChange={(e) => setAdvDeptId(e.target.value)}
+                className="w-full px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+              >
+                <option value="">Tất cả nhân viên đang làm</option>
+                {depts.map((d) => (
+                  <option key={d.id} value={d.id}>{d.name}</option>
+                ))}
+              </select>
+            )}
+          </div>
+          <div>
+            <label className="block text-[10px] text-slate-500 mb-1">Ca làm việc áp dụng</label>
+            <select
+              value={advShiftId}
+              onChange={(e) => setAdvShiftId(e.target.value)}
+              className="w-full px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+            >
+              {shifts.map((s) => (
+                <option key={s.id} value={s.id}>{s.code} · {s.name} ({s.start_time}-{s.end_time})</option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="block text-[10px] text-slate-500 mb-1">Kiểu phân ca</label>
+            <select
+              value={advType}
+              onChange={(e) => setAdvType(e.target.value as 'weekday' | 'date_range')}
+              className="w-full px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+            >
+              <option value="weekday">Theo Thứ trong tuần (T2–CN)</option>
+              <option value="date_range">Theo Khoảng ngày (VD: 1-15)</option>
+            </select>
+          </div>
+
+          {advType === 'weekday' ? (
+            <div className="sm:col-span-2 lg:col-span-4 flex flex-wrap items-center gap-2">
+              <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300">Chọn các thứ:</span>
+              {WEEKDAY_LABELS.map((w) => (
+                <label
+                  key={w.num}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded border cursor-pointer select-none ${
+                    advWeekdays.includes(w.num)
+                      ? 'bg-accent text-white border-accent font-semibold'
+                      : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900'
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    className="hidden"
+                    checked={advWeekdays.includes(w.num)}
+                    onChange={() => toggleAdvWeekday(w.num)}
+                  />
+                  {w.label}
+                </label>
+              ))}
+              <button
+                type="button"
+                onClick={() => setAdvWeekdays([1, 2, 3, 4, 5])}
+                className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 text-[11px] hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                T2–T6
+              </button>
+              <button
+                type="button"
+                onClick={() => setAdvWeekdays([6, 7])}
+                className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 text-[11px] hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                T7 + CN
+              </button>
+              <button
+                type="button"
+                onClick={() => setAdvWeekdays([1, 2, 3, 4, 5, 6, 7])}
+                className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 text-[11px] hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                Cả tuần
+              </button>
+            </div>
+          ) : null}
+
+          <div>
+            <label className="block text-[10px] text-slate-500 mb-1">
+              {advType === 'date_range' ? 'Từ ngày *' : 'Hiệu lực từ ngày (tùy chọn)'}
+            </label>
+            <input
+              type="date"
+              value={advDateFrom}
+              onChange={(e) => setAdvDateFrom(e.target.value)}
+              className="w-full px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono"
+            />
+          </div>
+          <div>
+            <label className="block text-[10px] text-slate-500 mb-1">
+              {advType === 'date_range' ? 'Đến ngày *' : 'Hiệu lực đến ngày (tùy chọn)'}
+            </label>
+            <input
+              type="date"
+              value={advDateTo}
+              onChange={(e) => setAdvDateTo(e.target.value)}
+              className="w-full px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono"
+            />
+          </div>
+          <div>
+            <label className="block text-[10px] text-slate-500 mb-1">Ghi chú</label>
+            <input
+              value={advNote}
+              onChange={(e) => setAdvNote(e.target.value)}
+              placeholder="VD: Ca xoay vòng tháng 12"
+              className="w-full px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+            />
+          </div>
+          <div className="flex items-end">
+            <button
+              type="submit"
+              disabled={advSaving}
+              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded bg-accent text-white font-semibold hover:opacity-95 disabled:opacity-50"
+            >
+              <Plus className="h-3.5 w-3.5" /> {advSaving ? 'Đang lưu...' : 'Gán lịch ca'}
+            </button>
+          </div>
+        </form>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50 text-slate-500">
+                <th className="p-2.5 w-12 text-center">STT</th>
+                <SortableTh label="Nhân viên" sortKey="full_name" sortState={scheduleSort.sortState} onSort={scheduleSort.toggleSort} className="p-2.5" />
+                <SortableTh label="Phòng ban" sortKey="department" sortState={scheduleSort.sortState} onSort={scheduleSort.toggleSort} className="p-2.5" />
+                <SortableTh label="Ca làm việc" sortKey="shift_name" sortState={scheduleSort.sortState} onSort={scheduleSort.toggleSort} className="p-2.5" />
+                <SortableTh label="Loại" sortKey="schedule_type" sortState={scheduleSort.sortState} onSort={scheduleSort.toggleSort} className="p-2.5" />
+                <SortableTh label="Lịch áp dụng" sortKey="rule" sortState={scheduleSort.sortState} onSort={scheduleSort.toggleSort} className="p-2.5" />
+                <th className="p-2.5 text-right">Thao tác</th>
+              </tr>
+            </thead>
+            <tbody>
+              {scheduleSort.sortedRows.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="p-5 text-center text-slate-400">
+                    Chưa có lịch phân ca nâng cao nào. Hệ thống đang dùng Ca mặc định của từng nhân viên.
+                  </td>
+                </tr>
+              ) : (
+                scheduleSort.sortedRows.map((sc, idx) => (
+                  <tr key={sc.id} className="border-b border-slate-100 dark:border-slate-800/70">
+                    <td className="p-2.5 text-center font-mono text-slate-400">{idx + 1}</td>
+                    <td className="p-2.5">
+                      <span className="font-semibold">{sc.full_name}</span>{' '}
+                      <span className="font-mono text-[11px] text-slate-400">({sc.employee_code})</span>
+                    </td>
+                    <td className="p-2.5">{sc.department_name || '—'}</td>
+                    <td className="p-2.5 font-semibold text-accent">{sc.shift_code} · {sc.shift_name}</td>
+                    <td className="p-2.5">
+                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                        sc.schedule_type === 'date_range'
+                          ? 'bg-sky-100 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300'
+                          : 'bg-indigo-100 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
+                      }`}>
+                        {sc.schedule_type === 'date_range' ? 'Khoảng ngày' : 'Theo thứ'}
+                      </span>
+                    </td>
+                    <td className="p-2.5 font-mono">
+                      {sc.schedule_type === 'date_range'
+                        ? `${sc.date_from || ''} → ${sc.date_to || ''}`
+                        : `${formatWeekdaysVi(sc.weekdays)}${sc.date_from || sc.date_to ? ` (${sc.date_from || '...'}→${sc.date_to || '...'})` : ''}`}
+                    </td>
+                    <td className="p-2.5 text-right">
+                      <button
+                        onClick={async () => {
+                          await apiFetch(`/shift-schedules/${sc.id}`, { method: 'DELETE' });
+                          await load();
+                        }}
+                        className="text-rose-500 p-1 hover:bg-rose-50 dark:hover:bg-rose-950/30 rounded"
+                        title="Xóa quy tắc"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
         </div>
       </div>
     </div>

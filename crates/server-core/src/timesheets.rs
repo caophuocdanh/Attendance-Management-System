@@ -7,7 +7,8 @@ use axum::{
 use shared_types::{
     AdjustTimesheetRequest, ApiResponse, ApproveLeaveRequest, CalculateTimesheetsRequest,
     CloseMonthRequest, CreateHolidayRequest, CreateLeaveRequest, CreateShiftRequest,
-    DailyTimesheetQuery, PaginationMeta, Role,
+    CreateShiftSchedulesBulkRequest, DailyTimesheetQuery, PaginationMeta, Role,
+    ShiftScheduleQuery,
 };
 use std::sync::Arc;
 
@@ -67,6 +68,33 @@ pub async fn create_shift_handler(
     }
 }
 
+pub async fn update_shift_handler(
+    State(state): State<Arc<AppState>>,
+    auth: AuthUser,
+    Path(id): Path<String>,
+    Json(req): Json<CreateShiftRequest>,
+) -> (StatusCode, Json<serde_json::Value>) {
+    if let Err(err) = require_hr_or_admin(&auth) {
+        return err;
+    }
+    if req.code.trim().is_empty() || req.name.trim().is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::to_value(ApiResponse::err("INVALID_INPUT", "Mã ca và Tên ca không được trống", None)).unwrap()),
+        );
+    }
+    match state.db.update_shift(&id, &req).await {
+        Ok(s) => {
+            log_device_action(&state, Some(&auth.user_id), None, &format!("[{}] Cập nhật ca làm việc '{}' ({})", auth.username, s.name, s.code)).await;
+            (StatusCode::OK, Json(serde_json::to_value(ApiResponse::ok(s)).unwrap()))
+        }
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::to_value(ApiResponse::err("UPDATE_FAILED", e.to_string(), None)).unwrap()),
+        ),
+    }
+}
+
 pub async fn delete_shift_handler(
     State(state): State<Arc<AppState>>,
     auth: AuthUser,
@@ -78,7 +106,101 @@ pub async fn delete_shift_handler(
     match state.db.delete_shift(&id).await {
         Ok(true) => (StatusCode::OK, Json(serde_json::to_value(ApiResponse::ok(serde_json::json!({ "deleted": true }))).unwrap())),
         Ok(false) => (StatusCode::NOT_FOUND, Json(serde_json::to_value(ApiResponse::err("NOT_FOUND", "Không tìm thấy ca làm việc", None)).unwrap())),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::to_value(ApiResponse::err("DB_ERROR", e.to_string(), None)).unwrap())),
+        Err(e) => {
+            let msg = e.to_string();
+            let status = if msg.contains("mặc định") {
+                StatusCode::BAD_REQUEST
+            } else {
+                StatusCode::INTERNAL_SERVER_ERROR
+            };
+            (status, Json(serde_json::to_value(ApiResponse::err("DELETE_DENIED", msg, None)).unwrap()))
+        }
+    }
+}
+
+pub async fn list_shift_schedules_handler(
+    State(state): State<Arc<AppState>>,
+    auth: AuthUser,
+    Query(q): Query<ShiftScheduleQuery>,
+) -> (StatusCode, Json<serde_json::Value>) {
+    let forced_dept = if auth.role == Role::Manager {
+        auth.managed_department_id.as_deref()
+    } else {
+        None
+    };
+    match state.db.list_shift_schedules(&q, forced_dept).await {
+        Ok(items) => (
+            StatusCode::OK,
+            Json(serde_json::to_value(ApiResponse::ok(items)).unwrap()),
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::to_value(ApiResponse::err("DB_ERROR", e.to_string(), None)).unwrap()),
+        ),
+    }
+}
+
+pub async fn create_shift_schedules_bulk_handler(
+    State(state): State<Arc<AppState>>,
+    auth: AuthUser,
+    Json(req): Json<CreateShiftSchedulesBulkRequest>,
+) -> (StatusCode, Json<serde_json::Value>) {
+    let forced_dept = if auth.role == Role::Manager {
+        auth.managed_department_id.as_deref()
+    } else {
+        None
+    };
+    if req.shift_id.trim().is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::to_value(ApiResponse::err("INVALID_INPUT", "Vui lòng chọn ca làm việc", None)).unwrap()),
+        );
+    }
+    match state.db.create_shift_schedules_bulk(&req, forced_dept).await {
+        Ok(created) => {
+            log_device_action(
+                &state,
+                Some(&auth.user_id),
+                None,
+                &format!(
+                    "[{}] Phân ca nâng cao ({}) cho {} nhân viên",
+                    auth.username, req.schedule_type, created
+                ),
+            )
+            .await;
+            (
+                StatusCode::CREATED,
+                Json(serde_json::to_value(ApiResponse::ok(serde_json::json!({ "created": created }))).unwrap()),
+            )
+        }
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::to_value(ApiResponse::err("SCHEDULE_FAILED", e.to_string(), None)).unwrap()),
+        ),
+    }
+}
+
+pub async fn delete_shift_schedule_handler(
+    State(state): State<Arc<AppState>>,
+    auth: AuthUser,
+    Path(id): Path<String>,
+) -> (StatusCode, Json<serde_json::Value>) {
+    if let Err(err) = require_hr_or_admin(&auth) {
+        return err;
+    }
+    match state.db.delete_shift_schedule(&id).await {
+        Ok(true) => (
+            StatusCode::OK,
+            Json(serde_json::to_value(ApiResponse::ok(serde_json::json!({ "deleted": true }))).unwrap()),
+        ),
+        Ok(false) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::to_value(ApiResponse::err("NOT_FOUND", "Không tìm thấy lịch phân ca", None)).unwrap()),
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::to_value(ApiResponse::err("DB_ERROR", e.to_string(), None)).unwrap()),
+        ),
     }
 }
 

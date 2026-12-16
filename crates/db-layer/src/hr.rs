@@ -527,7 +527,11 @@ impl DbPool {
         let id = Uuid::new_v4().to_string();
         let status = req.status.as_deref().unwrap_or("active");
         let dept = req.department_id.as_deref().filter(|s| !s.is_empty());
-        let shift = req.default_shift_id.as_deref().filter(|s| !s.is_empty());
+        let resolved_shift = match req.default_shift_id.as_deref().filter(|s| !s.is_empty()) {
+            Some(s) => Some(s.to_string()),
+            None => self.get_default_shift_id().await,
+        };
+        let shift = resolved_shift.as_deref();
         let mcc_name = req.mcc_name.as_deref().map(str::trim).filter(|s| !s.is_empty());
         let mcc_password = req.mcc_password.as_deref().map(str::trim).filter(|s| !s.is_empty());
 

@@ -1,12 +1,12 @@
-use crate::DbPool;
+use crate::{DbPool, DEFAULT_SHIFT_ID};
 use anyhow::{anyhow, Result};
 use attendance_engine::{compute_day_timesheet_with_policy, parse_local_punch, OvertimePolicy};
 use chrono::{DateTime, Datelike, Local, NaiveDate};
 use shared_types::{
     AdjustTimesheetRequest, CalculateTimesheetsRequest, CreateHolidayRequest, CreateLeaveRequest,
-    CreateShiftRequest, DailyTimesheetDto, DailyTimesheetQuery, EmployeeQuery, HolidayDto,
-    LeaveRequestDto, MonthlyClosureDto, MonthlyMatrixEmployeeRowDto, MonthlyMatrixQuery,
-    MonthlyMatrixReportDto, ShiftDto,
+    CreateShiftRequest, CreateShiftSchedulesBulkRequest, DailyTimesheetDto, DailyTimesheetQuery,
+    EmployeeQuery, HolidayDto, LeaveRequestDto, MonthlyClosureDto, MonthlyMatrixEmployeeRowDto,
+    MonthlyMatrixQuery, MonthlyMatrixReportDto, ShiftDto, ShiftScheduleDto, ShiftScheduleQuery,
 };
 use sqlx::Row;
 use std::collections::{HashMap, HashSet};
@@ -160,10 +160,415 @@ impl DbPool {
             .ok_or_else(|| anyhow!("Không đọc lại được ca làm việc"))
     }
 
+    pub async fn update_shift(&self, id: &str, req: &CreateShiftRequest) -> Result<ShiftDto> {
+        let req_h = req.required_hours.unwrap_or(8.0);
+        let gl = req.grace_late_minutes.unwrap_or(0);
+        let ge = req.grace_early_minutes.unwrap_or(0);
+        let rm = req.round_minutes.unwrap_or(0);
+        let otm = req.ot_min_minutes.unwrap_or(30);
+        let overnight = req.is_overnight.unwrap_or(req.shift_type == "overnight");
+
+        let affected = match self {
+            DbPool::Sqlite(p) => {
+                sqlx::query(
+                    "UPDATE shifts SET code = ?, name = ?, shift_type = ?, start_time = ?, end_time = ?,
+                            break_start = ?, break_end = ?, required_hours = ?, grace_late_minutes = ?,
+                            grace_early_minutes = ?, round_minutes = ?, ot_min_minutes = ?, is_overnight = ?,
+                            updated_at = datetime('now')
+                     WHERE id = ?",
+                )
+                .bind(req.code.trim())
+                .bind(req.name.trim())
+                .bind(req.shift_type.trim())
+                .bind(req.start_time.trim())
+                .bind(req.end_time.trim())
+                .bind(req.break_start.as_deref().filter(|s| !s.is_empty()))
+                .bind(req.break_end.as_deref().filter(|s| !s.is_empty()))
+                .bind(req_h)
+                .bind(gl)
+                .bind(ge)
+                .bind(rm)
+                .bind(otm)
+                .bind(if overnight { 1i64 } else { 0i64 })
+                .bind(id)
+                .execute(p)
+                .await?
+                .rows_affected()
+            }
+            DbPool::Postgres(p) => {
+                let st = chrono::NaiveTime::parse_from_str(req.start_time.trim(), "%H:%M")
+                    .or_else(|_| chrono::NaiveTime::parse_from_str(req.start_time.trim(), "%H:%M:%S"))
+                    .map_err(|_| anyhow!("Giờ bắt đầu không hợp lệ (HH:MM)"))?;
+                let et = chrono::NaiveTime::parse_from_str(req.end_time.trim(), "%H:%M")
+                    .or_else(|_| chrono::NaiveTime::parse_from_str(req.end_time.trim(), "%H:%M:%S"))
+                    .map_err(|_| anyhow!("Giờ kết thúc không hợp lệ (HH:MM)"))?;
+                let bs = req.break_start.as_deref().filter(|s| !s.is_empty()).and_then(|s| {
+                    chrono::NaiveTime::parse_from_str(s, "%H:%M")
+                        .or_else(|_| chrono::NaiveTime::parse_from_str(s, "%H:%M:%S"))
+                        .ok()
+                });
+                let be = req.break_end.as_deref().filter(|s| !s.is_empty()).and_then(|s| {
+                    chrono::NaiveTime::parse_from_str(s, "%H:%M")
+                        .or_else(|_| chrono::NaiveTime::parse_from_str(s, "%H:%M:%S"))
+                        .ok()
+                });
+                sqlx::query(
+                    "UPDATE shifts SET code = $1, name = $2, shift_type = $3, start_time = $4, end_time = $5,
+                            break_start = $6, break_end = $7, required_hours = $8, grace_late_minutes = $9,
+                            grace_early_minutes = $10, round_minutes = $11, ot_min_minutes = $12, is_overnight = $13,
+                            updated_at = NOW()
+                     WHERE id = $14",
+                )
+                .bind(req.code.trim())
+                .bind(req.name.trim())
+                .bind(req.shift_type.trim())
+                .bind(st)
+                .bind(et)
+                .bind(bs)
+                .bind(be)
+                .bind(req_h)
+                .bind(gl as i32)
+                .bind(ge as i32)
+                .bind(rm as i32)
+                .bind(otm as i32)
+                .bind(overnight)
+                .bind(id)
+                .execute(p)
+                .await?
+                .rows_affected()
+            }
+        };
+
+        if affected == 0 {
+            return Err(anyhow!("Không tìm thấy ca làm việc"));
+        }
+
+        self.list_shifts()
+            .await?
+            .into_iter()
+            .find(|s| s.id == id)
+            .ok_or_else(|| anyhow!("Không đọc lại được ca làm việc"))
+    }
+
+    pub async fn ensure_default_shift_and_assign(&self) -> Result<()> {
+        match self {
+            DbPool::Sqlite(p) => {
+                let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM shifts WHERE id = ?")
+                    .bind(DEFAULT_SHIFT_ID)
+                    .fetch_one(p)
+                    .await?;
+                if exists == 0 {
+                    let code_taken: i64 =
+                        sqlx::query_scalar("SELECT COUNT(*) FROM shifts WHERE code = 'CA_MAC_DINH'")
+                            .fetch_one(p)
+                            .await?;
+                    let code = if code_taken == 0 {
+                        "CA_MAC_DINH".to_string()
+                    } else {
+                        format!("CA_MAC_DINH_{}", &Uuid::new_v4().to_string()[..4].to_uppercase())
+                    };
+                    sqlx::query(
+                        "INSERT INTO shifts (id, code, name, shift_type, start_time, end_time, break_start, break_end, required_hours, grace_late_minutes, grace_early_minutes, round_minutes, ot_min_minutes, is_overnight)
+                         VALUES (?, ?, 'Ca hành chính (Mặc định)', 'fixed', '08:00', '17:00', '12:00', '13:00', 8.0, 15, 15, 0, 30, 0)",
+                    )
+                    .bind(DEFAULT_SHIFT_ID)
+                    .bind(code)
+                    .execute(p)
+                    .await?;
+                }
+                sqlx::query(
+                    "UPDATE employees SET default_shift_id = ?, updated_at = datetime('now')
+                     WHERE deleted_at IS NULL AND (default_shift_id IS NULL OR default_shift_id = '')",
+                )
+                .bind(DEFAULT_SHIFT_ID)
+                .execute(p)
+                .await?;
+            }
+            DbPool::Postgres(p) => {
+                let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM shifts WHERE id = $1")
+                    .bind(DEFAULT_SHIFT_ID)
+                    .fetch_one(p)
+                    .await?;
+                if exists == 0 {
+                    let code_taken: i64 =
+                        sqlx::query_scalar("SELECT COUNT(*) FROM shifts WHERE code = 'CA_MAC_DINH'")
+                            .fetch_one(p)
+                            .await?;
+                    let code = if code_taken == 0 {
+                        "CA_MAC_DINH".to_string()
+                    } else {
+                        format!("CA_MAC_DINH_{}", &Uuid::new_v4().to_string()[..4].to_uppercase())
+                    };
+                    sqlx::query(
+                        "INSERT INTO shifts (id, code, name, shift_type, start_time, end_time, break_start, break_end, required_hours, grace_late_minutes, grace_early_minutes, round_minutes, ot_min_minutes, is_overnight)
+                         VALUES ($1, $2, 'Ca hành chính (Mặc định)', 'fixed', '08:00', '17:00', '12:00', '13:00', 8.0, 15, 15, 0, 30, FALSE)",
+                    )
+                    .bind(DEFAULT_SHIFT_ID)
+                    .bind(code)
+                    .execute(p)
+                    .await?;
+                }
+                sqlx::query(
+                    "UPDATE employees SET default_shift_id = $1, updated_at = NOW()
+                     WHERE deleted_at IS NULL AND (default_shift_id IS NULL OR default_shift_id = '')",
+                )
+                .bind(DEFAULT_SHIFT_ID)
+                .execute(p)
+                .await?;
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn get_default_shift_id(&self) -> Option<String> {
+        let shifts = self.list_shifts().await.ok()?;
+        shifts
+            .iter()
+            .find(|s| s.id == DEFAULT_SHIFT_ID)
+            .or_else(|| shifts.first())
+            .map(|s| s.id.clone())
+    }
+
     pub async fn delete_shift(&self, id: &str) -> Result<bool> {
+        if id == DEFAULT_SHIFT_ID {
+            return Err(anyhow!("Không thể xóa ca mặc định; chỉ có thể sửa hoặc đổi tên ca này"));
+        }
         let aff = match self {
             DbPool::Sqlite(p) => sqlx::query("DELETE FROM shifts WHERE id = ?").bind(id).execute(p).await?.rows_affected(),
             DbPool::Postgres(p) => sqlx::query("DELETE FROM shifts WHERE id = $1").bind(id).execute(p).await?.rows_affected(),
+        };
+        Ok(aff > 0)
+    }
+
+    // --- Advanced Shift Schedules (Weekday & Date Range) ---
+
+    pub async fn list_shift_schedules(
+        &self,
+        q: &ShiftScheduleQuery,
+        forced_department_id: Option<&str>,
+    ) -> Result<Vec<ShiftScheduleDto>> {
+        let dept_filter = forced_department_id
+            .map(|s| s.to_string())
+            .or_else(|| q.department_id.clone().filter(|s| !s.is_empty()));
+        let emp_filter = q.employee_id.clone().filter(|s| !s.is_empty());
+        let shift_filter = q.shift_id.clone().filter(|s| !s.is_empty());
+
+        match self {
+            DbPool::Sqlite(p) => {
+                let rows = sqlx::query(
+                    "SELECT ss.id, ss.employee_id, e.employee_code, e.full_name, d.name AS department_name,
+                            ss.shift_id, sh.code AS shift_code, sh.name AS shift_name,
+                            ss.schedule_type, ss.date_from, ss.date_to, ss.weekdays, ss.note, ss.created_at
+                     FROM shift_schedules ss
+                     JOIN employees e ON e.id = ss.employee_id AND e.deleted_at IS NULL
+                     LEFT JOIN departments d ON d.id = e.department_id
+                     JOIN shifts sh ON sh.id = ss.shift_id
+                     WHERE (? IS NULL OR ss.employee_id = ?)
+                       AND (? IS NULL OR e.department_id = ?)
+                       AND (? IS NULL OR ss.shift_id = ?)
+                     ORDER BY ss.created_at DESC, ss.rowid DESC",
+                )
+                .bind(&emp_filter)
+                .bind(&emp_filter)
+                .bind(&dept_filter)
+                .bind(&dept_filter)
+                .bind(&shift_filter)
+                .bind(&shift_filter)
+                .fetch_all(p)
+                .await?;
+                Ok(rows
+                    .into_iter()
+                    .map(|r| ShiftScheduleDto {
+                        id: r.get("id"),
+                        employee_id: r.get("employee_id"),
+                        employee_code: r.get("employee_code"),
+                        full_name: r.get("full_name"),
+                        department_name: r.get("department_name"),
+                        shift_id: r.get("shift_id"),
+                        shift_code: r.get("shift_code"),
+                        shift_name: r.get("shift_name"),
+                        schedule_type: r.get("schedule_type"),
+                        date_from: r.get("date_from"),
+                        date_to: r.get("date_to"),
+                        weekdays: r.get("weekdays"),
+                        note: r.get("note"),
+                        created_at: r.get("created_at"),
+                    })
+                    .collect())
+            }
+            DbPool::Postgres(p) => {
+                let rows = sqlx::query(
+                    "SELECT ss.id, ss.employee_id, e.employee_code, e.full_name, d.name AS department_name,
+                            ss.shift_id, sh.code AS shift_code, sh.name AS shift_name,
+                            ss.schedule_type, ss.date_from::TEXT AS date_from, ss.date_to::TEXT AS date_to,
+                            ss.weekdays, ss.note, ss.created_at::TEXT AS created_at
+                     FROM shift_schedules ss
+                     JOIN employees e ON e.id = ss.employee_id AND e.deleted_at IS NULL
+                     LEFT JOIN departments d ON d.id = e.department_id
+                     JOIN shifts sh ON sh.id = ss.shift_id
+                     WHERE ($1::TEXT IS NULL OR ss.employee_id = $1)
+                       AND ($2::TEXT IS NULL OR e.department_id = $2)
+                       AND ($3::TEXT IS NULL OR ss.shift_id = $3)
+                     ORDER BY ss.created_at DESC",
+                )
+                .bind(&emp_filter)
+                .bind(&dept_filter)
+                .bind(&shift_filter)
+                .fetch_all(p)
+                .await?;
+                Ok(rows
+                    .into_iter()
+                    .map(|r| ShiftScheduleDto {
+                        id: r.get("id"),
+                        employee_id: r.get("employee_id"),
+                        employee_code: r.get("employee_code"),
+                        full_name: r.get("full_name"),
+                        department_name: r.get("department_name"),
+                        shift_id: r.get("shift_id"),
+                        shift_code: r.get("shift_code"),
+                        shift_name: r.get("shift_name"),
+                        schedule_type: r.get("schedule_type"),
+                        date_from: r.get("date_from"),
+                        date_to: r.get("date_to"),
+                        weekdays: r.get("weekdays"),
+                        note: r.get("note"),
+                        created_at: r.get("created_at"),
+                    })
+                    .collect())
+            }
+        }
+    }
+
+    pub async fn create_shift_schedules_bulk(
+        &self,
+        req: &CreateShiftSchedulesBulkRequest,
+        forced_department_id: Option<&str>,
+    ) -> Result<u64> {
+        let stype = req.schedule_type.trim();
+        if stype != "date_range" && stype != "weekday" {
+            return Err(anyhow!("schedule_type phải là 'date_range' hoặc 'weekday'"));
+        }
+
+        let df = req.date_from.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let dt = req.date_to.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        if stype == "date_range" {
+            let (Some(s_from), Some(s_to)) = (df, dt) else {
+                return Err(anyhow!("Gán ca theo khoảng ngày cần đủ Từ ngày và Đến ngày"));
+            };
+            let d1 = NaiveDate::parse_from_str(s_from, "%Y-%m-%d")
+                .map_err(|_| anyhow!("date_from phải là YYYY-MM-DD"))?;
+            let d2 = NaiveDate::parse_from_str(s_to, "%Y-%m-%d")
+                .map_err(|_| anyhow!("date_to phải là YYYY-MM-DD"))?;
+            if d2 < d1 {
+                return Err(anyhow!("Đến ngày phải >= Từ ngày"));
+            }
+        }
+
+        let weekdays_str: Option<String> = if stype == "weekday" {
+            let mut days: Vec<u8> = req
+                .weekdays
+                .clone()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|d| (1..=7).contains(d))
+                .collect();
+            days.sort_unstable();
+            days.dedup();
+            if days.is_empty() {
+                return Err(anyhow!("Vui lòng chọn ít nhất một thứ trong tuần"));
+            }
+            Some(days.into_iter().map(|d| d.to_string()).collect::<Vec<_>>().join(","))
+        } else {
+            None
+        };
+
+        let mut target_ids: Vec<String> = req
+            .employee_ids
+            .clone()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|s| !s.trim().is_empty())
+            .collect();
+        if target_ids.is_empty() {
+            let (emps, _) = self
+                .list_employees(
+                    &EmployeeQuery {
+                        search: None,
+                        department_id: req.department_id.clone(),
+                        status: Some("active".to_string()),
+                        has_biometric: None,
+                        privilege: None,
+                        default_shift_id: None,
+                        page: Some(1),
+                        limit: Some(1000),
+                    },
+                    false,
+                    forced_department_id,
+                )
+                .await?;
+            target_ids = emps.into_iter().map(|e| e.id).collect();
+        }
+        if target_ids.is_empty() {
+            return Err(anyhow!("Không có nhân viên nào để gán ca"));
+        }
+
+        let note = req.note.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let mut created = 0u64;
+        for emp_id in target_ids {
+            let id = Uuid::new_v4().to_string();
+            match self {
+                DbPool::Sqlite(p) => {
+                    sqlx::query(
+                        "INSERT INTO shift_schedules (id, employee_id, shift_id, schedule_type, date_from, date_to, weekdays, note)
+                         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    )
+                    .bind(&id)
+                    .bind(&emp_id)
+                    .bind(req.shift_id.trim())
+                    .bind(stype)
+                    .bind(df)
+                    .bind(dt)
+                    .bind(&weekdays_str)
+                    .bind(note)
+                    .execute(p)
+                    .await?;
+                }
+                DbPool::Postgres(p) => {
+                    let df_d = df.and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok());
+                    let dt_d = dt.and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok());
+                    sqlx::query(
+                        "INSERT INTO shift_schedules (id, employee_id, shift_id, schedule_type, date_from, date_to, weekdays, note)
+                         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+                    )
+                    .bind(&id)
+                    .bind(&emp_id)
+                    .bind(req.shift_id.trim())
+                    .bind(stype)
+                    .bind(df_d)
+                    .bind(dt_d)
+                    .bind(&weekdays_str)
+                    .bind(note)
+                    .execute(p)
+                    .await?;
+                }
+            }
+            created += 1;
+        }
+        Ok(created)
+    }
+
+    pub async fn delete_shift_schedule(&self, id: &str) -> Result<bool> {
+        let aff = match self {
+            DbPool::Sqlite(p) => sqlx::query("DELETE FROM shift_schedules WHERE id = ?")
+                .bind(id)
+                .execute(p)
+                .await?
+                .rows_affected(),
+            DbPool::Postgres(p) => sqlx::query("DELETE FROM shift_schedules WHERE id = $1")
+                .bind(id)
+                .execute(p)
+                .await?
+                .rows_affected(),
         };
         Ok(aff > 0)
     }
@@ -282,6 +687,21 @@ impl DbPool {
 
         let shifts = self.list_shifts().await?;
         let shift_map: HashMap<String, ShiftDto> = shifts.into_iter().map(|s| (s.id.clone(), s)).collect();
+        let all_schedules = self
+            .list_shift_schedules(
+                &ShiftScheduleQuery {
+                    employee_id: req.employee_id.clone(),
+                    department_id: req.department_id.clone(),
+                    shift_id: None,
+                },
+                forced_department_id,
+            )
+            .await
+            .unwrap_or_default();
+        let mut schedules_by_emp: HashMap<String, Vec<ShiftScheduleDto>> = HashMap::new();
+        for sc in all_schedules {
+            schedules_by_emp.entry(sc.employee_id.clone()).or_default().push(sc);
+        }
         let holidays: HashSet<String> = self.list_holidays().await?.into_iter().map(|h| h.date).collect();
         let approved_leaves = self.list_leave_requests(None, Some("approved"), None).await?;
         let settings = self.get_settings().await.ok().flatten().unwrap_or_default();
@@ -361,11 +781,32 @@ impl DbPool {
             }
             let cur_str = cur_d.format("%Y-%m-%d").to_string();
             let is_holiday = holidays.contains(&cur_str);
+            let cur_wd_str = cur_d.weekday().number_from_monday().to_string();
 
             for emp in &employees {
-                let shift_opt = emp
-                    .default_shift_id
-                    .as_ref()
+                let resolved_shift_id = schedules_by_emp.get(&emp.id).and_then(|list| {
+                    // Priority 1: date_range schedule matching cur_str (list is newest-first)
+                    let by_range = list.iter().find(|sc| {
+                        sc.schedule_type == "date_range"
+                            && sc.date_from.as_deref().map_or(false, |f| cur_str.as_str() >= f)
+                            && sc.date_to.as_deref().map_or(false, |t| cur_str.as_str() <= t)
+                    });
+                    if let Some(sc) = by_range {
+                        return Some(sc.shift_id.as_str());
+                    }
+                    // Priority 2: weekday schedule matching cur_wd_str (and optional date_from..date_to)
+                    let by_wd = list.iter().find(|sc| {
+                        sc.schedule_type == "weekday"
+                            && sc.weekdays
+                                .as_deref()
+                                .map_or(false, |w| w.split(',').any(|d| d.trim() == cur_wd_str))
+                            && sc.date_from.as_deref().map_or(true, |f| cur_str.as_str() >= f)
+                            && sc.date_to.as_deref().map_or(true, |t| cur_str.as_str() <= t)
+                    });
+                    by_wd.map(|sc| sc.shift_id.as_str())
+                });
+                let shift_opt = resolved_shift_id
+                    .or(emp.default_shift_id.as_deref())
                     .and_then(|sid| shift_map.get(sid));
                 let day_punches = punch_map
                     .get(&(emp.enroll_id, cur_d))

@@ -91,6 +91,8 @@ pub fn generate_random_secret() -> String {
     hex::encode(bytes)
 }
 
+pub const DEFAULT_SHIFT_ID: &str = "default-shift";
+
 impl DbPool {
     /// Khởi tạo kết nối và chạy migration theo loại DB.
     pub async fn connect(config: &DbConfig, migrations_root: &Path) -> Result<Self> {
@@ -133,6 +135,8 @@ impl DbPool {
         if self.get_settings().await?.is_none() {
             self.save_settings(&SystemSettingsDto::default(), None).await?;
         }
+
+        self.ensure_default_shift_and_assign().await?;
         Ok(())
     }
 

@@ -1009,6 +1009,43 @@ pub struct CreateShiftRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ShiftScheduleDto {
+    pub id: String,
+    pub employee_id: String,
+    pub employee_code: String,
+    pub full_name: String,
+    pub department_name: Option<String>,
+    pub shift_id: String,
+    pub shift_code: String,
+    pub shift_name: String,
+    pub schedule_type: String,
+    pub date_from: Option<String>,
+    pub date_to: Option<String>,
+    pub weekdays: Option<String>,
+    pub note: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ShiftScheduleQuery {
+    pub employee_id: Option<String>,
+    pub department_id: Option<String>,
+    pub shift_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateShiftSchedulesBulkRequest {
+    pub employee_ids: Option<Vec<String>>,
+    pub department_id: Option<String>,
+    pub shift_id: String,
+    pub schedule_type: String,
+    pub date_from: Option<String>,
+    pub date_to: Option<String>,
+    pub weekdays: Option<Vec<u8>>,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HolidayDto {
     pub id: String,
     pub date: String,

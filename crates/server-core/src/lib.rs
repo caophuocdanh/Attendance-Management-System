@@ -144,7 +144,14 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         )
         .route(
             "/api/v1/shifts/:id",
-            axum::routing::delete(timesheets::delete_shift_handler),
+            axum::routing::put(timesheets::update_shift_handler)
+                .delete(timesheets::delete_shift_handler),
+        )
+        .route("/api/v1/shift-schedules", get(timesheets::list_shift_schedules_handler))
+        .route("/api/v1/shift-schedules/bulk", post(timesheets::create_shift_schedules_bulk_handler))
+        .route(
+            "/api/v1/shift-schedules/:id",
+            axum::routing::delete(timesheets::delete_shift_schedule_handler),
         )
         .route(
             "/api/v1/holidays",
@@ -2643,5 +2650,277 @@ mod tests {
         assert_eq!(total, 1);
         assert_eq!(rows[0].employee_code, "NV901");
         assert!(rows[0].check_in.is_some());
+    }
+
+    #[tokio::test]
+    async fn test_tc_s14_default_shift_protected_and_auto_assigned() {
+        let (state, _dir) = setup_test_state(100, 100).await;
+        let pool = &state.db;
+        let app = build_router(state.clone());
+        let (_, admin_body) = login_as(&app, "admin", "admin123").await;
+        let admin_token = admin_body["data"]["access_token"].as_str().unwrap().to_string();
+
+        // 1. Default shift exists with 08:00-17:00 and break 12:00-13:00
+        let shifts = pool.list_shifts().await.unwrap();
+        let def_shift = shifts
+            .iter()
+            .find(|s| s.id == db_layer::DEFAULT_SHIFT_ID)
+            .expect("Default shift must be seeded");
+        assert_eq!(def_shift.start_time, "08:00");
+        assert_eq!(def_shift.end_time, "17:00");
+        assert_eq!(def_shift.break_start.as_deref(), Some("12:00"));
+        assert_eq!(def_shift.break_end.as_deref(), Some("13:00"));
+
+        // 2. Deleting default shift is rejected (400)
+        let del_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::DELETE)
+                    .uri(format!("/api/v1/shifts/{}", db_layer::DEFAULT_SHIFT_ID))
+                    .header(header::AUTHORIZATION, format!("Bearer {}", admin_token))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(del_res.status(), StatusCode::BAD_REQUEST);
+
+        // 3. Updating / renaming default shift succeeds (PUT /api/v1/shifts/:id)
+        let upd_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::PUT)
+                    .uri(format!("/api/v1/shifts/{}", db_layer::DEFAULT_SHIFT_ID))
+                    .header(header::AUTHORIZATION, format!("Bearer {}", admin_token))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "code": "CA_CHUAN",
+                            "name": "Ca chuẩn công ty",
+                            "shift_type": "fixed",
+                            "start_time": "08:00",
+                            "end_time": "17:00",
+                            "break_start": "12:00",
+                            "break_end": "13:00",
+                            "required_hours": 8.0,
+                            "grace_late_minutes": 15,
+                            "grace_early_minutes": 15,
+                            "round_minutes": 0,
+                            "ot_min_minutes": 30,
+                            "is_overnight": false
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(upd_res.status(), StatusCode::OK);
+        let upd_json: serde_json::Value =
+            serde_json::from_slice(&axum::body::to_bytes(upd_res.into_body(), usize::MAX).await.unwrap()).unwrap();
+        assert_eq!(upd_json["data"]["name"], "Ca chuẩn công ty");
+        assert_eq!(upd_json["data"]["code"], "CA_CHUAN");
+
+        // 4. Creating an employee without specifying default_shift_id auto-assigns default-shift
+        let emp = pool
+            .create_employee(
+                &shared_types::CreateEmployeeRequest {
+                    employee_code: "NV902".to_string(),
+                    enroll_id: 902,
+                    full_name: "Auto Shift Emp".to_string(),
+                    mcc_name: None,
+                    mcc_password: None,
+                    department_id: None,
+                    default_shift_id: None,
+                    position: None,
+                    phone: None,
+                    email: None,
+                    status: None,
+                    joined_at: None,
+                    card_number: None,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(emp.default_shift_id.as_deref(), Some(db_layer::DEFAULT_SHIFT_ID));
+    }
+
+    #[tokio::test]
+    async fn test_tc_s15_advanced_shift_schedules_weekday_and_date_range() {
+        let (state, _dir) = setup_test_state(100, 100).await;
+        let pool = &state.db;
+        let app = build_router(state.clone());
+        let (_, admin_body) = login_as(&app, "admin", "admin123").await;
+        let admin_token = admin_body["data"]["access_token"].as_str().unwrap().to_string();
+
+        // Create Ca 1 (06:00-12:00) and Ca 2 (12:00-18:00)
+        let ca1 = pool
+            .create_shift(&shared_types::CreateShiftRequest {
+                code: "CA1".to_string(),
+                name: "Ca 1 (06-12)".to_string(),
+                shift_type: "fixed".to_string(),
+                start_time: "06:00".to_string(),
+                end_time: "12:00".to_string(),
+                break_start: None,
+                break_end: None,
+                required_hours: Some(6.0),
+                grace_late_minutes: Some(15),
+                grace_early_minutes: Some(15),
+                round_minutes: Some(0),
+                ot_min_minutes: Some(30),
+                is_overnight: Some(false),
+            })
+            .await
+            .unwrap();
+        let ca2 = pool
+            .create_shift(&shared_types::CreateShiftRequest {
+                code: "CA2".to_string(),
+                name: "Ca 2 (12-18)".to_string(),
+                shift_type: "fixed".to_string(),
+                start_time: "12:00".to_string(),
+                end_time: "18:00".to_string(),
+                break_start: None,
+                break_end: None,
+                required_hours: Some(6.0),
+                grace_late_minutes: Some(15),
+                grace_early_minutes: Some(15),
+                round_minutes: Some(0),
+                ot_min_minutes: Some(30),
+                is_overnight: Some(false),
+            })
+            .await
+            .unwrap();
+
+        let emp = pool
+            .create_employee(
+                &shared_types::CreateEmployeeRequest {
+                    employee_code: "NV903".to_string(),
+                    enroll_id: 903,
+                    full_name: "Rotate Shift Emp".to_string(),
+                    mcc_name: None,
+                    mcc_password: None,
+                    department_id: None,
+                    default_shift_id: None,
+                    position: None,
+                    phone: None,
+                    email: None,
+                    status: None,
+                    joined_at: None,
+                    card_number: None,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+
+        // Weekday rules: T7+CN (6,7) -> Ca 1; T2-T6 (1..5) -> Ca 2
+        let res1 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/v1/shift-schedules/bulk")
+                    .header(header::AUTHORIZATION, format!("Bearer {}", admin_token))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "employee_ids": [emp.id],
+                            "shift_id": ca1.id,
+                            "schedule_type": "weekday",
+                            "weekdays": [6, 7]
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res1.status(), StatusCode::CREATED);
+
+        let res2 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/v1/shift-schedules/bulk")
+                    .header(header::AUTHORIZATION, format!("Bearer {}", admin_token))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "employee_ids": [emp.id],
+                            "shift_id": ca2.id,
+                            "schedule_type": "weekday",
+                            "weekdays": [1, 2, 3, 4, 5]
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res2.status(), StatusCode::CREATED);
+
+        // Date range override: 2026-12-01..2026-12-03 -> Ca 1 (overrides weekday Ca 2 on Tue 2026-12-01)
+        let res3 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/v1/shift-schedules/bulk")
+                    .header(header::AUTHORIZATION, format!("Bearer {}", admin_token))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "employee_ids": [emp.id],
+                            "shift_id": ca1.id,
+                            "schedule_type": "date_range",
+                            "date_from": "2026-12-01",
+                            "date_to": "2026-12-03"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res3.status(), StatusCode::CREATED);
+
+        // Calculate timesheets for 2026-12-01 (Tue, date_range Ca1), 2026-12-04 (Fri, weekday Ca2), 2026-12-05 (Sat, weekday Ca1)
+        pool.calculate_daily_timesheets(
+            &shared_types::CalculateTimesheetsRequest {
+                date_from: "2026-12-01".to_string(),
+                date_to: "2026-12-05".to_string(),
+                department_id: None,
+                employee_id: Some(emp.id.clone()),
+                debounce_minutes: Some(5),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+
+        let (rows, _) = pool
+            .query_daily_timesheets(
+                &shared_types::DailyTimesheetQuery {
+                    date_from: Some("2026-12-01".to_string()),
+                    date_to: Some("2026-12-05".to_string()),
+                    department_id: None,
+                    status: None,
+                    search: Some("NV903".to_string()),
+                    page: Some(1),
+                    limit: Some(20),
+                },
+                None,
+            )
+            .await
+            .unwrap();
+
+        let find_shift = |d: &str| rows.iter().find(|r| r.work_date == d).unwrap().shift_id.clone();
+        assert_eq!(find_shift("2026-12-01").as_deref(), Some(ca1.id.as_str())); // Date range override
+        assert_eq!(find_shift("2026-12-04").as_deref(), Some(ca2.id.as_str())); // Friday -> Ca 2
+        assert_eq!(find_shift("2026-12-05").as_deref(), Some(ca1.id.as_str())); // Saturday -> Ca 1
     }
 }
