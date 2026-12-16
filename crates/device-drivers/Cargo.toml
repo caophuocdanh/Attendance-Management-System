@@ -1,0 +1,16 @@
+[package]
+name = "device-drivers"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+shared-types = { path = "../shared-types" }
+async-trait.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+chrono.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+reqwest = { version = "0.12", features = ["json"] }

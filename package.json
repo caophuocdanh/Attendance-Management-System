@@ -1,0 +1,13 @@
+{
+  "name": "phan-mem-cham-cong",
+  "version": "0.1.0",
+  "private": true,
+  "workspaces": [
+    "apps/*"
+  ],
+  "scripts": {
+    "dev:server": "cargo run -p server-core",
+    "check:rust": "cargo check --workspace",
+    "test:rust": "cargo test --workspace"
+  }
+}

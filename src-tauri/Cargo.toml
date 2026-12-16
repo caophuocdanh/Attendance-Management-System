@@ -1,0 +1,20 @@
+[package]
+name = "desktop-app"
+version.workspace = true
+edition.workspace = true
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+shared-types = { path = "../crates/shared-types" }
+db-layer = { path = "../crates/db-layer" }
+server-core = { path = "../crates/server-core" }
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-autostart = "2"
+tauri-plugin-single-instance = "2"
+local-ip-address = "0.6"

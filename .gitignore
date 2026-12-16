@@ -1,0 +1,30 @@
+# Rust / Cargo
+/target/
+**/*.rs.bk
+Cargo.lock
+
+# Node / Frontend
+node_modules/
+**/node_modules/
+**/dist/
+/dist-portable/
+.pnpm-store/
+
+# Database, Backups & Local Data
+/backup/
+/data/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.bak
+*.zip
+*.dat
+
+# Environment & IDE
+.env
+.env.local
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

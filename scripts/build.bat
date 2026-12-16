@@ -1,0 +1,1 @@
+powershell .\build-portable.ps1

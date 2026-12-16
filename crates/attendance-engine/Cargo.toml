@@ -1,0 +1,10 @@
+[package]
+name = "attendance-engine"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+shared-types = { path = "../shared-types" }
+chrono.workspace = true
+serde.workspace = true
+thiserror.workspace = true
